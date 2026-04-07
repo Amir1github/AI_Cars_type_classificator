@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Car Type Predictor</title>
+<style>
+body {
+    font-family: Arial;
+    background: #111;
+    color: #fff;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+}
+#drop {
+    border: 2px dashed #555;
+    padding: 40px;
+    text-align: center;
+    cursor: pointer;
+    width: 400px;
+}
+button {
+    margin-top: 15px;
+    padding: 10px 20px;
+    background: #2ecc71;
+    border: none;
+    color: #000;
+    font-size: 16px;
+    cursor: pointer;
+    border-radius: 5px;
+}
+button:hover {
+    background: #27ae60;
+}
+img {
+    max-width: 300px;
+    margin-top: 20px;
+    display: none;
+}
+</style>
+</head>
+<body>
+
+<div id="app">
+    <label style="display:flex; align-items:center; gap:10px; margin-bottom:15px;">
+        <input type="checkbox" id="testMode"> Тестовый режим (ввод реальной категории и лог в CSV)
+    </label>
+
+<div id="drop">
+    <h2>Перетащи фото сюда</h2>
+    <p>До 4 файлов, минимум 1</p>
+    <button id="btn">Выбрать файл</button>
+    <input type="file" id="fileInput" accept="image/*" multiple hidden>
+
+    <p id="result"></p>
+    <div id="previewList"></div>
+
+    <div id="testBlock" style="display:none; margin-top:20px; padding:15px; background:#222; border-radius:8px;">
+        <p><strong>Реальная категория:</strong></p>
+        <p style="font-size:12px; color:#aaa;">0=1type, 1=2type, 2=3type, 3=4type — введите цифру</p>
+        <input type="text" id="realCategory" placeholder="0, 1, 2 или 3" inputmode="numeric" pattern="[0-3]" maxlength="1" style="padding:8px 12px; width:80px; background:#333; border:1px solid #555; color:#fff; border-radius:4px; text-align:center;">
+        <button id="btnLog" style="margin-left:10px;">Записать в лог</button>
+        <span id="logStatus"></span>
+    </div>
+</div>
+</div>
+
+<script>
+const drop = document.getElementById("drop");
+const previewList = document.getElementById("previewList");
+const result = document.getElementById("result");
+const fileInput = document.getElementById("fileInput");
+const btn = document.getElementById("btn");
+const testModeCheck = document.getElementById("testMode");
+const testBlock = document.getElementById("testBlock");
+const realCategoryInput = document.getElementById("realCategory");
+const btnLog = document.getElementById("btnLog");
+const logStatus = document.getElementById("logStatus");
+const MAX_FILES = 4;
+let lastPredictionData = null;
+let lastFilenames = [];
+
+// drag over
+drop.addEventListener("dragover", e => e.preventDefault());
+
+// drop
+drop.addEventListener("drop", e => {
+    e.preventDefault();
+    const files = Array.from(e.dataTransfer.files).slice(0, MAX_FILES);
+    if (files.length > 0) sendImages(files);
+});
+
+// button click
+btn.addEventListener("click", () => fileInput.click());
+
+// file select
+fileInput.addEventListener("change", e => {
+    const files = Array.from(e.target.files).slice(0, MAX_FILES);
+    if (files.length > 0) sendImages(files);
+});
+
+function renderPreviews(files) {
+    previewList.innerHTML = "";
+    files.forEach(file => {
+        const img = document.createElement("img");
+        img.src = URL.createObjectURL(file);
+        img.style.display = "inline-block";
+        img.style.margin = "8px";
+        previewList.appendChild(img);
+    });
+}
+
+function renderResponse(data, filenames = []) {
+    if (data.status === "ok") {
+        let text = `Тип: ${data.class_name} (${data.confidence}%). `;
+        text += `Обработано: ${data.analyzed_images}, осветлено: ${data.brightened_images}.`;
+        result.innerText = text;
+    } else {
+        result.innerText = "Нужна ручная проверка. Автоматически определить тип не удалось.";
+    }
+
+    if (Array.isArray(data.images) && data.images.length > 0) {
+        const details = data.images.map(x => {
+            const cls = x.class_name ? `${x.class_name} (${x.confidence}%)` : "manual_review";
+            return `#${x.image_index}: ${cls}, sim=${x.similarity}, brighten=${x.brightened ? "yes" : "no"}`;
+        }).join("\n");
+        result.innerText += `\n\nДетали:\n${details}`;
+    }
+
+    lastPredictionData = data;
+    lastFilenames = filenames;
+    if (testModeCheck.checked) {
+        testBlock.style.display = "block";
+        realCategoryInput.value = "";
+        logStatus.textContent = "";
+    } else {
+        testBlock.style.display = "none";
+    }
+}
+
+async function sendImages(files) {
+    renderPreviews(files);
+    testBlock.style.display = "none";
+
+    const formData = new FormData();
+    files.forEach(file => formData.append("images", file));
+
+    result.innerText = "⏳ Анализ...";
+
+    try {
+        const res = await fetch("http://127.0.0.1:5000/predict", {
+            method: "POST",
+            body: formData
+        });
+
+        const data = await res.json();
+        const filenames = Array.from(files).map(f => f.name);
+        renderResponse(data, filenames);
+    } catch (e) {
+        result.innerText = "❌ Ошибка соединения с сервером";
+    }
+}
+
+testModeCheck.addEventListener("change", () => {
+    testBlock.style.display = testModeCheck.checked && lastPredictionData ? "block" : "none";
+});
+
+btnLog.addEventListener("click", async () => {
+    if (!lastPredictionData) return;
+    const real = realCategoryInput.value.trim();
+    if (!real) {
+        logStatus.textContent = "Введите реальную категорию";
+        logStatus.style.color = "#e74c3c";
+        return;
+    }
+
+    btnLog.disabled = true;
+    logStatus.textContent = "...";
+    logStatus.style.color = "#fff";
+
+    try {
+        const imgs = lastPredictionData.images || [];
+        const sim = lastPredictionData.similarity ?? (imgs[0] && imgs[0].similarity) ?? 0;
+        const payload = {
+            real_category: real,
+            predicted_category: lastPredictionData.status === "ok" ? lastPredictionData.class_name : "manual_review",
+            confidence_pct: lastPredictionData.confidence ?? 0,
+            similarity: sim,
+            status: lastPredictionData.status,
+            filenames: lastFilenames
+        };
+
+        const res = await fetch("http://127.0.0.1:5000/log_test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+        });
+
+        const data = await res.json();
+        if (data.ok) {
+            logStatus.textContent = "✓ " + data.message;
+            logStatus.style.color = "#2ecc71";
+            realCategoryInput.value = "";
+        } else {
+            logStatus.textContent = "Ошибка: " + (data.error || "unknown");
+            logStatus.style.color = "#e74c3c";
+        }
+    } catch (e) {
+        logStatus.textContent = "Ошибка соединения";
+        logStatus.style.color = "#e74c3c";
+    }
+    btnLog.disabled = false;
+});
+</script>
+
+</body>
+</html>
